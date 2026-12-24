@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="apple-mobile-web-app-title" content="Splathouse">
 <link rel="preload" href="fonts/saira800.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body data-screen="home">
 <video id="cam" playsinline muted autoplay></video>
@@ -40,7 +40,7 @@
 <section id="lobby" class="screen" data-tab="party">
   <div class="panel wide">
     <div class="cols2">
-      <div class="invite"><p>Party code</p><div id="lcode"></div><canvas id="qr" width="232" height="232" aria-label="QR code to join"></canvas><button id="share" class="alt">Share link</button></div>
+      <div class="invite" id="invite"><p>Party code</p><div id="lcode"></div><button id="qrbtn" aria-label="Show the QR code bigger"><canvas id="qr" width="592" height="592"></canvas><span>Tap to enlarge</span></button><button id="share" class="alt">Share link</button></div>
       <div class="party">
         <div id="tabs" role="tablist"><button role="tab" data-t="party" aria-selected="true">Players</button><button role="tab" data-t="kit" aria-selected="false">Your kit</button><button role="tab" data-t="match" aria-selected="false">Match</button></div>
         <div class="tab" data-p="party">
@@ -71,7 +71,8 @@
 
 <section id="scan" class="screen">
   <div class="scanbox"><b id="scanname"></b><span id="scantip">Stand 2 to 3 metres away and get their shirt in the frame</span><div class="bar"><i id="scanbar"></i></div></div>
-  <button id="scancancel" class="alt">Cancel</button>
+  <div id="scanframe" aria-hidden="true"></div>
+  <div class="row"><button id="scantake" class="big">Save this shirt</button><button id="scancancel" class="alt">Cancel</button></div>
 </section>
 
 <section id="hud" class="screen">
@@ -114,6 +115,6 @@
 <div id="modal" hidden><div class="panel"><p id="mtext"></p><div class="row"><button id="myes" class="big"></button><button id="mno" class="alt"></button></div></div></div>
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script type="module" src="main.js?v=10"></script>
+<script type="module" src="main.js?v=11"></script>
 </body>
 </html>

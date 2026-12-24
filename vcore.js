@@ -4,6 +4,22 @@ self.VCore = {
     const files = await lib.FilesetResolver.forVisionTasks(base);
     return lib.PoseLandmarker.createFromOptions(files, { canvas, baseOptions: { modelAssetBuffer: model.slice(), delegate }, runningMode: 'IMAGE', numPoses: 2, minPoseDetectionConfidence: .4, minPosePresenceConfidence: .4 });
   },
+  // Finds people, and never trusts the graphics chip blindly: on some phones it runs without an error but sees nobody.
+  // Until it has seen someone, the plain version gets a second look at the same picture and takes over if it does better.
+  async finder(lib, base, model, cpu, canvas) {
+    const f = { mode: cpu ? 'CPU' : 'GPU' }; let lm, spare, saw = false, blank = 0;
+    const warm = async d => { const l = await this.make(lib, base, model, d, canvas()), c = canvas(); c.width = c.height = 256; const x = c.getContext('2d', { willReadFrequently: true }); x.fillRect(0, 0, 256, 256); this.run(l, c, x); return l; };
+    try { lm = await warm(f.mode); } catch (e) { if (cpu) throw e; f.mode = 'CPU'; lm = await warm('CPU'); }
+    f.find = async (cv, cx) => {
+      let out, bad = false; try { out = this.run(lm, cv, cx); } catch (e) { if (f.mode === 'CPU') throw e; bad = true; out = []; }
+      if (out.length) saw = true;
+      else if (f.mode === 'GPU' && (bad || !saw && ++blank >= 5 && (blank - 5) % 4 === 0)) {
+        spare ||= await warm('CPU'); out = this.run(spare, cv, cx); if (out.length || bad) { try { lm.close(); } catch { } lm = spare; spare = null; f.mode = 'CPU'; saw = true; }
+      }
+      return out;
+    };
+    return f;
+  },
   run(lm, cv, cx) {
     const L = lm.detect(cv).landmarks; if (!L.length) return []; const px = cx && cx.getImageData(0, 0, cv.width, cv.height).data; // reading pixels back is slow, so only when shirts matter
     return L.map(l => ({ l: l.map(q => [q.x, q.y, q.visibility ?? 1]), sig: px ? this.shirt(l, px, cv.width, cv.height) : null }));

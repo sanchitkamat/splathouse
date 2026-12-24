@@ -1,7 +1,7 @@
-import { URLS, IMG, bake, getSplat, warmSplats, juice } from './art.js?v=10';
-import { sfx, unlock, setMute } from './sfx.js?v=10';
-import { vision, initVision, look as lookOut, looking, hitZone, likeness } from './vision.js?v=10';
-import { hostParty, joinParty, practice, WEAPONS, CHEFS, flightOf } from './net.js?v=10';
+import { URLS, IMG, bake, getSplat, warmSplats, juice } from './art.js?v=11';
+import { sfx, unlock, setMute } from './sfx.js?v=11';
+import { vision, initVision, look as lookOut, looking, hitZone, likeness, grab } from './vision.js?v=11';
+import { hostParty, joinParty, practice, WEAPONS, CHEFS, flightOf } from './net.js?v=11';
 
 const $ = id => document.getElementById(id), Q = new URLSearchParams(location.search);
 const COLS = ['#f5301f', '#f59300', '#3aa63f', '#2f6bff', '#a42be0'];
@@ -59,7 +59,8 @@ $('name').value = me.name; $('name').oninput = e => { me.name = e.target.value.t
 COLS.forEach((c, i) => $('cols').append(el('button', { style: '--c:' + c, ariaLabel: ['Red', 'Orange', 'Green', 'Blue', 'Purple'][i], onclick() { me.col = i; store.set('col', i); drawCols(); } })));
 function drawCols() { [...$('cols').children].forEach((b, i) => { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', i === me.col); }); } drawCols();
 $('code').oninput = e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); };
-const fromLink = location.hash.slice(1).toUpperCase(); if (/^[A-Z]{4}$/.test(fromLink)) $('code').value = fromLink;
+const fromLink = location.hash.slice(1).toUpperCase(); if (/^[A-Z]{4}$/.test(fromLink)) { $('code').value = fromLink; document.querySelector('.lead').textContent = `Party ${fromLink}: type your name, then tap Join.`; }
+addEventListener('hashchange', () => { const c = location.hash.slice(1).toUpperCase(); if (screen === 'home' && /^[A-Z]{4}$/.test(c)) $('code').value = c; });
 
 /* ---------- camera, motion, wake lock ---------- */
 let stream, wake, gyro = false;
@@ -157,7 +158,7 @@ $('quit').onclick = async () => { if (await ask(net?.ref && !S?.practice ? 'You 
 function onState(n) {
   if (busy && !net && !n) return; const old = S; S = n; endAt = now() + n.left;
   if (n.phase === 'lobby') { if (screen !== 'scan') show('lobby'); drawLobby(); }
-  if ((n.phase === 'count' || n.phase === 'play') && screen !== 'hud') { clearMatch(); show('hud'); $('modename').textContent = n.practice ? 'Practice' : MODES[n.mode][0]; }
+  if ((n.phase === 'count' || n.phase === 'play') && screen !== 'hud') { clearMatch(); scan = null; show('hud'); $('modename').textContent = n.practice ? 'Practice' : MODES[n.mode][0]; }
   if (n.phase === 'end' && old?.phase !== 'end') { camNow(); unscope(); drawEnd(); show('end'); }
   if (screen === 'hud') { syncBots(); drawHud(); }
 }
@@ -191,20 +192,36 @@ function drawLobby() {
 const seg = (t, on, onclick) => { const b = el('button', { textContent: t, onclick() { sfx.tap(); onclick(); } }); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', on); return b; };
 const link = () => location.origin + location.pathname + location.search + '#' + S.code;
 let qrFor; function qr(code) {
-  if (qrFor === code) return; qrFor = code; const q = qrcode(0, 'M'); q.addData(link()); q.make(); const n = q.getModuleCount(), c = $('qr'), x = c.getContext('2d'), s = Math.floor(c.width / (n + 6)), o = (c.width - n * s) / 2;
+  if (qrFor === code) return; qrFor = code; const q = qrcode(0, 'L'); q.addData(link()); q.make(); const n = q.getModuleCount(), c = $('qr'), x = c.getContext('2d'), s = Math.floor(c.width / (n + 8)), o = (c.width - n * s) / 2;
   x.fillStyle = '#fff'; x.fillRect(0, 0, 999, 999); x.fillStyle = '#16060f'; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (q.isDark(i, j)) x.fillRect(o + j * s, o + i * s, s, s);
 }
+$('qrbtn').onclick = () => $('invite').classList.toggle('bigqr'); // the small code is hard to scan from another phone
 $('share').onclick = async () => { const u = link(); try { if (navigator.share) return await navigator.share({ title: 'Splathouse', text: 'Join my tomato fight. Code ' + S.code, url: u }); await navigator.clipboard.writeText(u); $('share').textContent = 'Link copied'; } catch (e) { if (e.name !== 'AbortError') ask(u, 'Done', null); } setTimeout(() => $('share').textContent = 'Share link', 1800); };
 $('start').onclick = async () => { if (vision.failed) { initVision(true, true).then(() => { if (S?.phase === 'lobby') drawLobby(); }); return drawLobby(); } if (S.players.length > 2 && S.players.some(p => !p.seen) && !await ask('Some shirts are not scanned yet, so hits may go to the wrong player.', 'Start anyway', 'Scan first')) return; net?.ref.start(); };
 $('again').onclick = () => { if (S.practice) net.ref.start(); else if (net?.ref) net.ref.lobby(); };
 
 /* ---------- shirt scan ---------- */
-let scan = null;
-function startScan(p) { scan = { id: p.id, n: 0 }; net.send({ t: 'resig', of: p.id }); $('scanname').textContent = 'Scan ' + p.name; $('scanbar').style.width = 0; show('scan'); }
-$('scancancel').onclick = () => { scan = null; show('lobby'); if (S) onState(S); };
-function scanStep() {
-  const o = targets.find(t => t.o.sig && t.t !== scan.last); if (!o) return; scan.last = o.t; net.send({ t: 'sig', of: scan.id, sig: o.o.sig }); scan.n++; $('scanbar').style.width = scan.n / 6 * 100 + '%'; sfx.tick();
-  if (scan.n >= 6) { sfx.crate(); scan = null; show('lobby'); drawLobby(); }
+let scan = null, scanTold = 0; const NEED = 4;
+function startScan(p) {
+  scan = { id: p.id, n: 0, t0: now(), tip: '' }; targets = []; $('scanname').textContent = 'Scan ' + p.name; $('scanbar').style.width = 0; show('scan'); scanTick();
+  if (!stream?.active || stream.getTracks().some(t => t.readyState === 'ended')) { stream = null; permissions().catch(e => say(e.message)); } else if (video.paused) video.play().catch(() => { }); // iPhone pauses the picture while it is hidden
+  if (vision.failed) initVision(true, true);
+}
+function endScan() { scan = null; show('lobby'); lobKey = ''; if (S) onState(S); }
+$('scancancel').onclick = endScan;
+function saveSig(sig) { if (!scan.n) net.send({ t: 'resig', of: scan.id }); net.send({ t: 'sig', of: scan.id, sig }); scan.n++; $('scanbar').style.width = scan.n / NEED * 100 + '%'; }
+function scanStep() { // the person nearest the middle is the one being scanned
+  const far = t => Math.hypot(t.o.sh.x - video.videoWidth / 2, (t.o.sh.y + t.o.hip.y - video.videoHeight) / 2), o = targets.filter(t => t.o.sig && t.t !== scan.last).sort((a, b) => far(a) - far(b))[0]; if (!o) return;
+  scan.last = o.t; saveSig(o.o.sig); sfx.tick(); if (scan.n >= NEED) { sfx.crate(); endScan(); }
+}
+$('scantake').onclick = () => { // works without finding a person: reads the colours inside the box
+  if (!scan) return; const b = $('scanframe').getBoundingClientRect(), k = cover().s, sig = grab(video, b.width / k, b.height / k); if (!sig) return say('The camera picture is not ready yet. Wait a second and tap again.'); scan.n = 0; saveSig(sig); sfx.crate(); endScan();
+};
+function scanTick() { // always say what the scan is waiting for
+  if (!scan || now() - scanTold < 250 && scan.tip) return; scanTold = now(); if (S && !who(scan.id)) return endScan(); if (!vision.ready) scan.t0 = now(); const age = now() - scan.t0, seen = targets.length;
+  const tip = !video.videoWidth || !stream?.active ? 'Waiting for the camera picture' : !vision.ready ? vision.failed ? 'The person finder did not load. Fill the box with the shirt and tap Save this shirt' : `Loading the person finder, ${Math.round(vision.progress * 100)}%. Or fill the box with the shirt and tap Save this shirt`
+    : seen ? targets.some(t => t.o.sig) ? 'Found them. Hold still' : 'Point a little lower, at the shirt' : age > 5000 ? 'Nobody found yet. Step back until head and hips both show, or fill the box with the shirt and tap Save this shirt' : 'Stand 2 to 3 metres away and get head and hips in the picture';
+  if (tip !== scan.tip) $('scantip').textContent = scan.tip = tip; $('scanframe').classList.toggle('on', !!seen);
 }
 
 /* ---------- seeing players ---------- */
@@ -434,7 +451,7 @@ function frame(t) {
     const go = (key, to, j) => { s[key] += j; s[key] += (to - s[key]) * k; }; go('x', o.sh.x + n[0], jx); go('y', o.sh.y + n[1], jy); go('hx', o.hip.x + n[0], jx); go('hy', o.hip.y + n[1], jy); s.size += (o.size - s.size) * k;
     for (const i of [0, 7, 8]) { const a = s.pts[i], b = o.p[i]; a[0] += jx; a[1] += jy; a[0] += (b.x + n[0] - a[0]) * k; a[1] += (b.y + n[1] - a[1]) * k; a[2] = b.v; } drawTag(q, c);
   }
-  if (screen === 'scan') return; if (!S) return; clock();
+  if (screen === 'scan') return scanTick(); if (!S) return; clock();
   aim = canAct() ? pick() : null; const key = aim ? aim.thing ? aim.thing.kind : aim.id + aim.zone + (aim.t ? Math.round(aim.t.o.m) : '') + who(aim.id)?.alive : ''; if (key !== prevAim) { prevAim = key; $('cross').classList.toggle('on', !!aim && !aim.thing && !mate(aim)); $('cross').classList.toggle('loot', !!aim?.thing); $('cross').classList.toggle('head', aim?.zone === 'head'); const many = S.players.filter(p => !p.bot).length > 2; $('aimname').textContent = aim?.t && who(aim.id) && !many && !mate(aim) ? '' : aim?.t && mate(aim) && !who(aim.id).alive ? 'Hold to revive ' + who(aim.id).name : aim ? aim.thing ? aim.thing.kind === 'crate' ? 'Supply crate' : SPOTS[aim.thing.kind][0] : (who(aim.id)?.name || 'Someone') + (mate(aim) ? ' (team mate)' : '') : ''; $('aimname').classList.toggle('tap', !!aim?.t && S.players.filter(p => !p.bot).length > 2); }
   for (const x of shots) if (x.wait) { const h = pick(); if (h && !h.thing) { x.hit = h; aimShot(x); sendShot(x); } else if (now() > x.wait) sendShot(x); }
   if (aim?.t && mate(aim) && !who(aim.id).alive && !who(aim.id).out && S.mode !== 'last') { revive += dt / 1.5; ring(revive, '#8df07a'); if (revive >= 1) { revive = 0; net.send({ t: 'revive', to: aim.id }); } } else revive = 0;

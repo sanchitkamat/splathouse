@@ -1,10 +1,13 @@
 // Finds people in the camera picture, on the phone itself. No picture leaves the device.
-import './vcore.js?v=10';
+import './vcore.js?v=11';
 export const vision = { ready: false, failed: false, progress: 0, ms: 0, where: '' };
-let work = null, lm = null, busy = false, answer = null, sentAt = 0; const cv = document.createElement('canvas'); let cx = null;
+let work = null, F = null, busy = false, answer = null, sentAt = 0, nth = 0, lost = 0, loading = null; const cv = document.createElement('canvas'); let cx = null;
+// iPhones and iPads use the plain version: their graphics chip can run the finder without an error and still see nobody.
+const APPLE = /iP(hone|ad|od)/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1;
 
-export async function initVision(forceCpu, noWorker) {
-  vision.failed = vision.ready = false; vision.progress = 0;
+export const initVision = (cpu, noWorker) => loading ||= load(cpu || APPLE, noWorker).finally(() => loading = null);
+async function load(forceCpu, noWorker) {
+  vision.failed = vision.ready = false; vision.progress = 0; work?.terminate(); work = null; F = null; lost = 0; busy = false;
   try {
     const r = await fetch('vendor/pose_landmarker_lite.task'); if (!r.ok) throw Error('model ' + r.status);
     const rd = r.body.getReader(), parts = []; let n = 0;
@@ -13,15 +16,12 @@ export async function initVision(forceCpu, noWorker) {
     vision.progress = .85; const base = new URL('vendor', location.href).href;
     if (!noWorker && window.Worker && window.OffscreenCanvas && window.createImageBitmap) {
       try {
-        work = new Worker('vworker.js?v=10');
+        work = new Worker('vworker.js?v=11');
         await new Promise((ok, no) => { const t = setTimeout(() => no(Error('slow')), 25000); work.onerror = e => { clearTimeout(t); no(Error(e.message || 'worker')); }; work.onmessage = e => { clearTimeout(t); e.data.ready ? (vision.where = 'worker ' + e.data.ready, ok()) : no(Error(e.data.bad)); }; work.postMessage({ model: model.slice().buffer, base, cpu: forceCpu }); });
-        work.onmessage = e => answer?.(e.data); work.onerror = () => answer?.({ people: [], ms: 60 }); cx = cv.getContext('2d');
+        work.onmessage = e => answer?.(e.data); work.onerror = () => answer?.({ people: [], ms: 60, err: 'worker' }); cx = cv.getContext('2d', { willReadFrequently: true });
       } catch (e) { console.warn('worker aim unavailable, using main thread:', e.message); work?.terminate(); work = null; }
     }
-    if (!work) {
-      const lib = await import('./vendor/vision_bundle.mjs'); cx = cv.getContext('2d', { willReadFrequently: true });
-      for (const d of forceCpu ? ['CPU'] : ['GPU', 'CPU']) { try { lm = await VCore.make(lib, base, model, d, document.createElement('canvas')); cv.width = cv.height = 256; cx.fillRect(0, 0, 9, 9); VCore.run(lm, cv, cx); vision.where = 'main ' + d; break; } catch (e) { lm = null; if (d === 'CPU') throw e; } }
-    }
+    if (!work) { const lib = await import('./vendor/vision_bundle.mjs'); cx = cv.getContext('2d', { willReadFrequently: true }); F = await VCore.finder(lib, base, model, forceCpu, () => document.createElement('canvas')); vision.where = 'main ' + F.mode; }
     vision.progress = 1; vision.ready = true;
   } catch (e) { console.error('vision', e); vision.failed = true; }
 }
@@ -36,11 +36,11 @@ export async function look(video, scoped, colours = true) { // resolves to peopl
   const k = 256 / Math.max(w, h), x0 = (vw - w) / 2, y0 = (vh - h) / 2, W = Math.round(w * k), H = Math.round(h * k);
   try {
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; } cx.drawImage(video, x0, y0, w, h, 0, 0, W, H); let ms;
-    if (work) { const bmp = await createImageBitmap(cv); const a = await new Promise(r => { const t = setTimeout(() => r({ people: [], ms: 200 }), 3500); answer = d => { clearTimeout(t); r(d); }; work.postMessage({ bmp, colours }, [bmp]); }); out = a.people; ms = a.ms; if (a.mode) vision.where = 'worker ' + a.mode; }
-    else { const t = performance.now(); out = VCore.run(lm, cv, colours ? cx : null); ms = performance.now() - t; }
+    if (work) { const bmp = await createImageBitmap(cv); const a = await new Promise(r => { const n = ++nth, t = setTimeout(() => r({ people: [], ms: 200, err: 'slow' }), 3500); answer = d => { if (d.n && d.n !== n) return; clearTimeout(t); r(d); }; work.postMessage({ bmp, colours, n }, [bmp]); }); out = a.people; ms = a.ms; lost = a.err ? lost + 1 : 0; if (a.mode) vision.where = 'worker ' + a.mode; }
+    else { const t = performance.now(); out = await F.find(cv, colours ? cx : null); ms = performance.now() - t; lost = 0; vision.where = 'main ' + F.mode; }
     vision.ms = vision.ms ? vision.ms * .8 + ms * .2 : ms;
-  } catch (e) { out = []; }
-  busy = false; const people = [];
+  } catch (e) { out = []; lost++; }
+  busy = false; if (lost > 2) { console.warn('person finder stopped, starting it again'); initVision(true, true); return null; } const people = [];
   for (const o of out) {
     const p = o.l.map(q => ({ x: x0 + q[0] * w, y: y0 + q[1] * h, v: q[2] })), sh = mid(p[11], p[12]), hip = mid(p[23], p[24]), len = Math.hypot(sh.x - hip.x, sh.y - hip.y), size = Math.max(Math.hypot(p[11].x - p[12].x, p[11].y - p[12].y), len * .55);
     if (size < 8 || (p[11].v + p[12].v) / 2 < .75) continue; const F = Math.max(vw, vh) / 1.25, sw = Math.hypot(p[11].x - p[12].x, p[11].y - p[12].y);
@@ -51,6 +51,12 @@ export async function look(video, scoped, colours = true) { // resolves to peopl
     if (r > .45) held = at < 0 || at === 3 ? 'near' : LADDER[at + 1]; else if (r < .12) held = at < 0 ? .5 : LADDER[Math.max(0, at - 1)];
   } else if (held !== null && ++misses < 3) { /* give it another look */ } else { held = null; misses = 0; ci++; }
   return people;
+}
+// Reads the shirt colours straight from a box in the middle of the picture, for when nobody is found. w and h in video pixels.
+export function grab(video, w, h) {
+  if (!video.videoWidth) return null; const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true }); c.width = 96; c.height = 120;
+  x.drawImage(video, (video.videoWidth - w) / 2, (video.videoHeight - h) / 2, w, h, 0, 0, 96, 120); const L = []; L[11] = { x: 0, y: 0 }; L[12] = { x: 1, y: 0 }; L[23] = { x: 0, y: 1 }; L[24] = { x: 1, y: 1 };
+  return VCore.shirt(L, x.getImageData(0, 0, 96, 120).data, 96, 120);
 }
 export function likeness(a, b) { let s = 0; for (let i = 0; i < 28; i++) s += Math.sqrt(a[i] * b[i]); return s; }
 
